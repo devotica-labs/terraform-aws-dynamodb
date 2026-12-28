@@ -98,8 +98,190 @@ make readme    # regenerate the terraform-docs block below
 ```
 
 <!-- BEGIN_TF_DOCS -->
-<!-- terraform-docs regenerates this block via `make readme` / CI. Inputs and
-     outputs are documented in variables.tf and outputs.tf. -->
+
+
+## Usage
+
+### Basic
+
+```hcl
+# ---------------------------------------------------------------------------
+# Provider block — CI-friendly skip flags + non-AWS-shaped placeholder creds.
+# ---------------------------------------------------------------------------
+provider "aws" {
+  region                      = "ap-south-1"
+  access_key                  = "not-a-real-aws-key"
+  secret_key                  = "not-a-real-aws-secret"
+  skip_credentials_validation = true
+  skip_metadata_api_check     = true
+  skip_requesting_account_id  = true
+}
+
+# Uses local path during development.
+# Change to Registry source after first release:
+#   source  = "devotica-labs/dynamodb/aws"
+#   version = "~> 0.1"
+
+module "dynamodb" {
+  source = "../.."
+
+  # Table name composes to: dvtca-sandbox-sessions
+  namespace = "dvtca"
+  stage     = "sandbox"
+  name      = "sessions"
+
+  # A simple hash-key-only table keyed on a string id.
+  hash_key = "id"
+  dynamodb_attributes = [
+    { name = "id", type = "S" },
+  ]
+
+  # Fintech defaults cover the rest: PAY_PER_REQUEST billing, server-side
+  # encryption (aws/dynamodb key), point-in-time recovery on, and deletion
+  # protection on.
+
+  tags = {
+    Environment = "sandbox"
+    Project     = "terraform-aws-dynamodb"
+    Owner       = "platform@devotica.com"
+    CostCenter  = "PLATFORM-OSS"
+    ManagedBy   = "Terraform"
+    Repo        = "https://github.com/devotica-labs/terraform-aws-dynamodb"
+  }
+}
+```
+
+### Complete
+
+```hcl
+# ---------------------------------------------------------------------------
+# Provider block — CI-friendly skip flags + non-AWS-shaped placeholder creds.
+# ---------------------------------------------------------------------------
+provider "aws" {
+  region                      = "ap-south-1"
+  access_key                  = "not-a-real-aws-key"
+  secret_key                  = "not-a-real-aws-secret"
+  skip_credentials_validation = true
+  skip_metadata_api_check     = true
+  skip_requesting_account_id  = true
+}
+
+# A composite-key table for an event ledger: partitioned by account, sorted by
+# event time, with a global secondary index for status lookups, TTL-based
+# expiry of processed events, a change stream, and a customer-managed KMS key.
+module "dynamodb" {
+  source = "../.."
+
+  namespace = "dvtca"
+  stage     = "prod"
+  name      = "ledger"
+
+  # Composite key: hash = account_id, range = event_time.
+  hash_key  = "account_id"
+  range_key = "event_time"
+
+  dynamodb_attributes = [
+    { name = "account_id", type = "S" },
+    { name = "event_time", type = "S" },
+    { name = "status", type = "S" },
+  ]
+
+  # Global secondary index for querying by processing status.
+  global_secondary_indexes = [
+    {
+      name            = "status-index"
+      hash_key        = "status"
+      range_key       = "event_time"
+      projection_type = "ALL"
+    },
+  ]
+
+  # Expire items once their `ttl_epoch` timestamp has passed.
+  ttl = {
+    attribute_name = "ttl_epoch"
+    enabled        = true
+  }
+
+  # Emit a change stream carrying both before/after item images.
+  stream_enabled   = true
+  stream_view_type = "NEW_AND_OLD_IMAGES"
+
+  # Customer-managed key instead of the AWS-managed aws/dynamodb key.
+  server_side_encryption_enabled = true
+  kms_key_arn                    = "arn:aws:kms:ap-south-1:111122223333:key/00000000-0000-0000-0000-000000000000"
+
+  # Explicit fintech durability posture (these are also the defaults).
+  point_in_time_recovery_enabled = true
+  deletion_protection_enabled    = true
+
+  billing_mode = "PAY_PER_REQUEST"
+
+  tags = {
+    Environment = "prod"
+    Project     = "terraform-aws-dynamodb"
+    Owner       = "platform@devotica.com"
+    CostCenter  = "PLATFORM-OSS"
+    ManagedBy   = "Terraform"
+    Repo        = "https://github.com/devotica-labs/terraform-aws-dynamodb"
+  }
+}
+```
+
+## Requirements
+
+| Name | Version |
+|------|---------|
+| <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.7.0, < 2.0.0 |
+| <a name="requirement_aws"></a> [aws](#requirement\_aws) | ~> 6.44 |
+## Providers
+
+| Name | Version |
+|------|---------|
+| <a name="provider_aws"></a> [aws](#provider\_aws) | ~> 6.44 |
+## Resources
+
+| Name | Type |
+|------|------|
+| [aws_dynamodb_table.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/dynamodb_table) | resource |
+## Inputs
+
+| Name | Description | Type | Default | Required |
+|------|-------------|------|---------|:--------:|
+| <a name="input_dynamodb_attributes"></a> [dynamodb\_attributes](#input\_dynamodb\_attributes) | DynamoDB key-schema attribute definitions. Must include at least the `hash_key` (and `range_key` when set) plus any attribute projected into a global secondary index. `type` is `S` (string), `N` (number), or `B` (binary). | <pre>list(object({<br/>    name = string<br/>    type = string<br/>  }))</pre> | n/a | yes |
+| <a name="input_hash_key"></a> [hash\_key](#input\_hash\_key) | Partition (hash) key attribute name. Required. Must also appear in `attributes`. | `string` | n/a | yes |
+| <a name="input_attributes"></a> [attributes](#input\_attributes) | Additional attributes appended to the id (e.g. ["workers"]). | `list(string)` | `[]` | no |
+| <a name="input_billing_mode"></a> [billing\_mode](#input\_billing\_mode) | PAY\_PER\_REQUEST (on-demand, the fintech default — no capacity planning, scales to zero cost when idle) or PROVISIONED. PROVISIONED requires `read_capacity` / `write_capacity`. | `string` | `"PAY_PER_REQUEST"` | no |
+| <a name="input_deletion_protection_enabled"></a> [deletion\_protection\_enabled](#input\_deletion\_protection\_enabled) | Block table deletion until explicitly disabled. Fintech default is true so a table can't be destroyed by accident. | `bool` | `true` | no |
+| <a name="input_delimiter"></a> [delimiter](#input\_delimiter) | Delimiter joining the id segments. | `string` | `"-"` | no |
+| <a name="input_enabled"></a> [enabled](#input\_enabled) | Set to false to make this module a no-op (create nothing). | `bool` | `true` | no |
+| <a name="input_environment"></a> [environment](#input\_environment) | Environment segment (e.g. a short region code). | `string` | `null` | no |
+| <a name="input_global_secondary_indexes"></a> [global\_secondary\_indexes](#input\_global\_secondary\_indexes) | Global secondary indexes. `projection_type` is ALL, KEYS\_ONLY, or INCLUDE (with `non_key_attributes`). Every GSI key must have a matching definition in `attributes`. `read_capacity`/`write_capacity` apply only under PROVISIONED billing. | <pre>list(object({<br/>    name               = string<br/>    hash_key           = string<br/>    range_key          = optional(string)<br/>    projection_type    = string<br/>    non_key_attributes = optional(list(string))<br/>    read_capacity      = optional(number)<br/>    write_capacity     = optional(number)<br/>  }))</pre> | `[]` | no |
+| <a name="input_id_length_limit"></a> [id\_length\_limit](#input\_id\_length\_limit) | Truncate the composed id to at most this many characters. 0 means no limit. | `number` | `0` | no |
+| <a name="input_kms_key_arn"></a> [kms\_key\_arn](#input\_kms\_key\_arn) | Customer-managed KMS key ARN for server-side encryption. Null (default) uses the AWS-managed `aws/dynamodb` key. | `string` | `null` | no |
+| <a name="input_label_order"></a> [label\_order](#input\_label\_order) | Order of the label segments used to build the id. Allowed keys: namespace, environment, stage, name, attributes. | `list(string)` | <pre>[<br/>  "namespace",<br/>  "environment",<br/>  "stage",<br/>  "name",<br/>  "attributes"<br/>]</pre> | no |
+| <a name="input_label_value_case"></a> [label\_value\_case](#input\_label\_value\_case) | Case applied to the composed id: lower, upper, or none. | `string` | `"lower"` | no |
+| <a name="input_name"></a> [name](#input\_name) | Solution / base name (e.g. "app"). | `string` | `null` | no |
+| <a name="input_namespace"></a> [namespace](#input\_namespace) | Namespace / org prefix (e.g. "dvtca"). | `string` | `null` | no |
+| <a name="input_point_in_time_recovery_enabled"></a> [point\_in\_time\_recovery\_enabled](#input\_point\_in\_time\_recovery\_enabled) | Enable point-in-time recovery (continuous backups, restore to any second in the last 35 days). Fintech default is true. | `bool` | `true` | no |
+| <a name="input_range_key"></a> [range\_key](#input\_range\_key) | Sort (range) key attribute name. Null (default) creates a hash-key-only table. When set, it must also appear in `dynamodb_attributes`. | `string` | `null` | no |
+| <a name="input_read_capacity"></a> [read\_capacity](#input\_read\_capacity) | Provisioned read capacity units. Used only when billing\_mode = PROVISIONED (ignored for PAY\_PER\_REQUEST). | `number` | `null` | no |
+| <a name="input_regex_replace_chars"></a> [regex\_replace\_chars](#input\_regex\_replace\_chars) | Regex (in /.../ form) of characters stripped from each id segment. | `string` | `"/[^-a-zA-Z0-9]/"` | no |
+| <a name="input_server_side_encryption_enabled"></a> [server\_side\_encryption\_enabled](#input\_server\_side\_encryption\_enabled) | Enable server-side encryption. Fintech default is true. When enabled with `kms_key_arn = null`, DynamoDB uses the AWS-managed `aws/dynamodb` KMS key; supply `kms_key_arn` for a customer-managed key. | `bool` | `true` | no |
+| <a name="input_stage"></a> [stage](#input\_stage) | Stage / account segment (e.g. "prod"). | `string` | `null` | no |
+| <a name="input_stream_enabled"></a> [stream\_enabled](#input\_stream\_enabled) | Enable a DynamoDB stream of item-level changes (consumed by Lambda triggers, replication, or change-data-capture). | `bool` | `false` | no |
+| <a name="input_stream_view_type"></a> [stream\_view\_type](#input\_stream\_view\_type) | What is written to the stream for each change when `stream_enabled = true`: KEYS\_ONLY, NEW\_IMAGE, OLD\_IMAGE, or NEW\_AND\_OLD\_IMAGES. | `string` | `"NEW_AND_OLD_IMAGES"` | no |
+| <a name="input_table_class"></a> [table\_class](#input\_table\_class) | Storage class: STANDARD or STANDARD\_INFREQUENT\_ACCESS. | `string` | `"STANDARD"` | no |
+| <a name="input_tags"></a> [tags](#input\_tags) | Additional tags merged onto every taggable resource. | `map(string)` | `{}` | no |
+| <a name="input_ttl"></a> [ttl](#input\_ttl) | Time-to-live configuration. Disabled by default. When `enabled = true`, DynamoDB expires items whose `attribute_name` epoch timestamp has passed. | <pre>object({<br/>    attribute_name = string<br/>    enabled        = bool<br/>  })</pre> | <pre>{<br/>  "attribute_name": "",<br/>  "enabled": false<br/>}</pre> | no |
+| <a name="input_write_capacity"></a> [write\_capacity](#input\_write\_capacity) | Provisioned write capacity units. Used only when billing\_mode = PROVISIONED (ignored for PAY\_PER\_REQUEST). | `number` | `null` | no |
+## Outputs
+
+| Name | Description |
+|------|-------------|
+| <a name="output_stream_arn"></a> [stream\_arn](#output\_stream\_arn) | ARN of the table's stream (null when stream\_enabled = false). |
+| <a name="output_table_arn"></a> [table\_arn](#output\_table\_arn) | ARN of the DynamoDB table. |
+| <a name="output_table_id"></a> [table\_id](#output\_table\_id) | ID of the DynamoDB table (equal to its name). |
+| <a name="output_table_name"></a> [table\_name](#output\_table\_name) | Name of the DynamoDB table. |
 <!-- END_TF_DOCS -->
 
 ## License
